@@ -49,8 +49,12 @@ export class ProductService {
     return this.http.get<FilterOptionsDto>(`${this.apiUrl}/filters`, { params });
   }
 
-  getCategories(): Observable<CategoryDto[]> {
-    return this.http.get<CategoryDto[]>(this.catUrl);
+  getCategories(hideEmpty = false): Observable<CategoryDto[]> {
+    let params = new HttpParams();
+    if (hideEmpty) {
+      params = params.set('hideEmpty', 'true');
+    }
+    return this.http.get<CategoryDto[]>(this.catUrl, { params });
   }
 
   getProduct(id: string): Observable<ProductDto> {

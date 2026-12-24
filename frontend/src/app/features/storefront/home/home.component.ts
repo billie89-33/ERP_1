@@ -63,7 +63,7 @@ export class HomeComponent implements OnInit {
 
   private loadStorefrontData(): void {
     forkJoin({
-      categories: this.productService.getCategories().pipe(catchError(() => of([] as CategoryDto[]))),
+      categories: this.productService.getCategories(true).pipe(catchError(() => of([] as CategoryDto[]))),
       newest: this.productService
         .getProducts({ page: 1, limit: 10, sortBy: 'newest', onlyActive: true })
         .pipe(catchError(() => of(null))),

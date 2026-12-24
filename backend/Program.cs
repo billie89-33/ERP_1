@@ -144,6 +144,7 @@ using (var scope = app.Services.CreateScope())
             ALTER TABLE ""Suppliers"" ADD COLUMN IF NOT EXISTS ""EmbeddingUpdatedAt"" timestamp with time zone;
             ALTER TABLE ""Customers"" ADD COLUMN IF NOT EXISTS ""Embedding"" real[];
             ALTER TABLE ""Customers"" ADD COLUMN IF NOT EXISTS ""EmbeddingUpdatedAt"" timestamp with time zone;
+            UPDATE ""Categories"" SET ""IsDeleted"" = true WHERE lower(""Name"") = 'migrated' AND NOT EXISTS (SELECT 1 FROM ""Products"" p WHERE p.""CategoryId"" = ""Categories"".""Id"" AND NOT p.""IsDeleted"");
         ");
         Console.WriteLine("[AI] Verified Vector Embedding columns across all 5 ERP tables.");
     }

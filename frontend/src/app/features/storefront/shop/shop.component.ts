@@ -158,7 +158,7 @@ export class ShopComponent implements OnInit {
   }
 
   private loadCategories() {
-    this.productService.getCategories().subscribe(res => this.categories.set(res));
+    this.productService.getCategories(true).subscribe(res => this.categories.set(res));
   }
 
   private loadFilterOptions(categoryName: string | null) {

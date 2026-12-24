@@ -123,11 +123,15 @@
           *ngFor="let prod of msg.recommendedProducts"
           class="flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-slate-950/90 border border-slate-800 hover:border-indigo-500/50 transition">
           <div class="flex items-center gap-2.5 min-w-0">
-            <img
+            <a
               *ngIf="prod.imageUrl"
-              [src]="prod.imageUrl"
-              [alt]="prod.name"
-              class="w-10 h-10 rounded-lg object-contain bg-white p-0.5 flex-shrink-0" />
+              [routerLink]="mode === 'admin' ? ['/admin/products/edit', prod.id] : ['/product', prod.id]"
+              class="flex-shrink-0">
+              <img
+                [src]="prod.imageUrl"
+                [alt]="prod.name"
+                class="w-10 h-10 rounded-lg object-contain bg-white p-0.5 hover:scale-105 transition-transform" />
+            </a>
             <div class="min-w-0">
               <a
                 [routerLink]="mode === 'admin' ? ['/admin/products/edit', prod.id] : ['/product', prod.id]"
