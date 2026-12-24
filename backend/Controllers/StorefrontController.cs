@@ -49,15 +49,20 @@ public class StorefrontController : ControllerBase
         using var transaction = await _context.Database.BeginTransactionAsync();
         try
         {
-            // 1. Create or Find Customer (B2C)
-            // For now, we just create a new customer record for each checkout or match by Email
-            var customer = await _context.Customers.FirstOrDefaultAsync(c => c.TaxId != null && c.TaxId.ToLower() == dto.Email.ToLower().Trim()); // Using TaxId to store email for B2C temporarily
+            // 1. Create or Find existing Customer (B2C) so repeat purchases work cleanly
+            var emailNorm = (dto.Email ?? string.Empty).Trim();
+            var companyName = $"{(dto.FirstName ?? string.Empty).Trim()} {(dto.LastName ?? string.Empty).Trim()} ({emailNorm})".Trim();
+
+            var customer = await _context.Customers.FirstOrDefaultAsync(c =>
+                (c.TaxId != null && c.TaxId.ToLower() == emailNorm.ToLower()) ||
+                c.CompanyName.ToLower() == companyName.ToLower());
+
             if (customer == null)
             {
                 customer = new Customer
                 {
-                    CompanyName = $"{dto.FirstName} {dto.LastName} ({dto.Email.Trim()})",
-                    TaxId = dto.Email, // Store email here
+                    CompanyName = companyName,
+                    TaxId = emailNorm, // Store email here
                     Phone = dto.Phone,
                     Address = dto.Address,
                     CreditTermDays = 0,
@@ -68,9 +73,20 @@ public class StorefrontController : ControllerBase
             }
             else
             {
-                // Update address if changed
+                customer.IsDeleted = false;
                 customer.Address = dto.Address;
-                customer.CompanyName = $"{dto.FirstName} {dto.LastName} ({dto.Email.Trim()})";
+                customer.Phone = dto.Phone;
+                if (string.IsNullOrWhiteSpace(customer.TaxId))
+                {
+                    customer.TaxId = emailNorm;
+                }
+
+                var nameTaken = await _context.Customers.AnyAsync(c =>
+                    c.Id != customer.Id && c.CompanyName.ToLower() == companyName.ToLower());
+                if (!nameTaken)
+                {
+                    customer.CompanyName = companyName;
+                }
             }
 
             // 2. Generate SO Number
