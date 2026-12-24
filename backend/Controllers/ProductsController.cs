@@ -87,11 +87,6 @@ public class ProductsController : ControllerBase
             query = query.Where(p => p.Status != null && p.Status.ToLower() == "active");
         }
 
-        if (!string.IsNullOrEmpty(search))
-        {
-            query = query.Where(p => p.Name.ToLower().Contains(search.ToLower()) || p.Sku.ToLower().Contains(search.ToLower()));
-        }
-        
         if (!string.IsNullOrEmpty(categoryName) && categoryName != "All")
         {
             query = query.Where(p => p.Category.Name.ToLower() == categoryName.ToLower());
@@ -100,8 +95,14 @@ public class ProductsController : ControllerBase
         if (minPrice.HasValue) query = query.Where(p => p.Price >= minPrice.Value);
         if (maxPrice.HasValue) query = query.Where(p => p.Price <= maxPrice.Value);
 
-        // Fetch to memory for complex JSONB filtering (brands and dynamic specs) without pulling Embedding vector
+        // Fetch to memory for complex JSONB filtering (brands, dynamic specs, and multi-field smart search) without pulling Embedding vector
         var productsList = await query.AsNoTracking().OrderByDescending(p => p.Id).Select(p => new Product { Id = p.Id, Sku = p.Sku, Name = p.Name, Brand = p.Brand, ModelName = p.ModelName, Description = p.Description, Price = p.Price, Cost = p.Cost, OnHandQuantity = p.OnHandQuantity, ReservedQuantity = p.ReservedQuantity, Tags = p.Tags, Status = p.Status, IsFeatured = p.IsFeatured, SoldCount = p.SoldCount, ViewCount = p.ViewCount, Specifications = p.Specifications, CategoryId = p.CategoryId, Category = p.Category, Image = p.Image }).ToListAsync();
+
+        // 0. Smart Multi-Field + Thai-English Keyword Search
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            productsList = FilterProductsBySearch(productsList, search);
+        }
 
         // 1. Filter Brands
         if (brands != null && brands.Any())
@@ -501,5 +502,70 @@ public class ProductsController : ControllerBase
             message = "อัปโหลดรูปภาพสำเร็จ",
             imageUrl = product.Image.Url 
         });
+    }
+
+    private static List<Product> FilterProductsBySearch(List<Product> products, string search)
+    {
+        var raw = search.Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(raw)) return products;
+
+        var thaiMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["จอคอม"] = "monitor",
+            ["หน้าจอ"] = "monitor",
+            ["มอนิเตอร์"] = "monitor",
+            ["จอ"] = "monitor",
+            ["เมาส์"] = "mouse",
+            ["เม้าส์"] = "mouse",
+            ["การ์ดจอ"] = "graphics card",
+            ["โน้ตบุ๊ก"] = "notebook",
+            ["โน๊ตบุ๊ค"] = "notebook",
+            ["โน้ตบุ๊ค"] = "notebook",
+            ["แล็ปท็อป"] = "notebook",
+            ["เล่นเกม"] = "gaming",
+            ["เกมมิ่ง"] = "gaming"
+        };
+
+        var expandedTerms = new List<string>();
+        foreach (var part in raw.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var term = part;
+            foreach (var kv in thaiMap)
+            {
+                if (term.Contains(kv.Key))
+                {
+                    term = kv.Value;
+                    break;
+                }
+            }
+            expandedTerms.Add(term);
+        }
+
+        return products
+            .Select(p =>
+            {
+                var specsRaw = p.Specifications != null ? p.Specifications.RootElement.GetRawText() : string.Empty;
+                var tagsRaw = p.Tags != null && p.Tags.Length > 0 ? string.Join(" ", p.Tags) : string.Empty;
+                var haystack = $"{p.Name} {p.Sku} {p.Brand} {p.ModelName} {p.Category?.Name} {tagsRaw} {p.Description} {specsRaw}".ToLowerInvariant();
+
+                // Every term (or its original raw substring) must match somewhere
+                var allMatch = expandedTerms.All(t =>
+                    haystack.Contains(t) ||
+                    (t.EndsWith("s") && t.Length > 3 && haystack.Contains(t[..^1])));
+
+                if (!allMatch && !haystack.Contains(raw))
+                    return new { Product = p, Score = 0 };
+
+                int score = 1;
+                if ((p.Name ?? string.Empty).ToLowerInvariant().Contains(raw)) score += 10;
+                if ((p.Sku ?? string.Empty).ToLowerInvariant().Contains(raw)) score += 8;
+                if ((p.Brand ?? string.Empty).ToLowerInvariant().Contains(raw)) score += 5;
+                if ((p.Category?.Name ?? string.Empty).ToLowerInvariant().Contains(expandedTerms[0])) score += 4;
+                return new { Product = p, Score = score };
+            })
+            .Where(x => x.Score > 0)
+            .OrderByDescending(x => x.Score)
+            .Select(x => x.Product)
+            .ToList();
     }
 }

@@ -188,7 +188,8 @@ public class AiController : ControllerBase
 
         if (!string.IsNullOrWhiteSpace(dto.CategoryName) && dto.CategoryName != "All")
         {
-            productsQuery = productsQuery.Where(p => p.Category.Name == dto.CategoryName);
+            var catLower = dto.CategoryName.Trim().ToLower();
+            productsQuery = productsQuery.Where(p => p.Category.Name.ToLower() == catLower);
         }
 
         if (dto.OnlyInStock)

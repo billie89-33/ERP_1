@@ -1,11 +1,15 @@
-import { Component, inject, OnInit, signal, effect, computed } from '@angular/core';
+import { Component, ElementRef, HostListener, OnDestroy, OnInit, ViewChild, computed, effect, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink, ActivatedRoute, Router } from '@angular/router';
+import { Subject, Subscription, of } from 'rxjs';
+import { catchError, debounceTime, distinctUntilChanged, switchMap } from 'rxjs/operators';
 import { ProductService } from '../../../core/services/product.service';
 import { CartService } from '../../../core/services/cart.service';
 import { AiService } from '../../../core/services/ai.service';
 import { ProductDto, CategoryDto, FilterOptionsDto, FilterState } from '../../../core/models/product.model';
+
+type SortOption = '' | 'newest' | 'popular' | 'price_asc' | 'price_desc';
 
 @Component({
   selector: 'app-shop',
@@ -14,7 +18,9 @@ import { ProductDto, CategoryDto, FilterOptionsDto, FilterState } from '../../..
   templateUrl: './shop.component.html',
   styleUrl: './shop.component.scss'
 })
-export class ShopComponent implements OnInit {
+export class ShopComponent implements OnInit, OnDestroy {
+  @ViewChild('shopSearchBox') shopSearchBox?: ElementRef<HTMLElement>;
+
   private productService = inject(ProductService);
   private cartService = inject(CartService);
   private aiService = inject(AiService);
@@ -31,6 +37,15 @@ export class ShopComponent implements OnInit {
   isAiSemanticMode = signal<boolean>(false);
   totalPages = signal<number>(1);
   totalProducts = signal<number>(0);
+
+  searchInput = signal<string>('');
+  sortBy = signal<SortOption>('');
+  quickSuggestions = signal<ProductDto[]>([]);
+  showQuickSuggestions = signal<boolean>(false);
+
+  private searchSubject = new Subject<string>();
+  private searchSub?: Subscription;
+  private lastAutoAiQuery = '';
 
   // Core Filter State
   filterState = signal<FilterState>({
@@ -73,11 +88,12 @@ export class ShopComponent implements OnInit {
   });
 
   constructor() {
-    // Reactive: Whenever filterState changes, fetch products
+    // Reactive: Whenever filterState or sortBy changes, fetch products
     effect(() => {
       const state = this.filterState();
+      const sort = this.sortBy();
       if (!this.isAiSemanticMode()) {
-        this.fetchProducts(state);
+        this.fetchProducts(state, sort);
       }
     }, { allowSignalWrites: true });
   }
@@ -86,33 +102,95 @@ export class ShopComponent implements OnInit {
     this.loadCategories();
     this.loadFilterOptions(null);
 
-    // Read initial query params from URL
+    this.searchSub = this.searchSubject
+      .pipe(
+        debounceTime(280),
+        distinctUntilChanged(),
+        switchMap((term) => {
+          const trimmed = term.trim();
+          this.isAiSemanticMode.set(false);
+          this.lastAutoAiQuery = '';
+          this.filterState.update(s => ({ ...s, searchQuery: trimmed, page: 1 }));
+          if (trimmed.length < 2) {
+            return of([] as ProductDto[]);
+          }
+          return this.productService
+            .getProducts({ page: 1, limit: 5, searchQuery: trimmed, onlyActive: true })
+            .pipe(
+              catchError(() => of(null)),
+              switchMap((res) => of(res?.data ?? []))
+            );
+        })
+      )
+      .subscribe((items) => {
+        this.quickSuggestions.set(items);
+        if (this.searchInput().trim().length >= 2) {
+          this.showQuickSuggestions.set(items.length > 0);
+        }
+      });
+
+    // Read initial query params from URL (category, q, ai)
     this.route.queryParams.subscribe(params => {
       if (params['category']) {
         this.selectCategoryByName(params['category']);
       }
-    });
-  }
-
-  // --- API Calls ---
-  private fetchProducts(state: FilterState) {
-    this.isLoading.set(true);
-    this.productService.getProducts(state).subscribe({
-      next: (res) => {
-        this.products.set(res.data);
-        this.totalPages.set(res.totalPages);
-        this.totalProducts.set(res.total);
-        this.isLoading.set(false);
-      },
-      error: (err) => {
-        console.error('Failed to load products', err);
-        this.isLoading.set(false);
+      if (params['q'] !== undefined) {
+        const q = String(params['q'] || '').trim();
+        this.searchInput.set(q);
+        this.showQuickSuggestions.set(false);
+        this.filterState.update(s => ({ ...s, searchQuery: q, page: 1 }));
+        if (params['ai'] === '1' && q) {
+          this.runAiSemanticSearch();
+        }
       }
     });
   }
 
+  ngOnDestroy(): void {
+    this.searchSub?.unsubscribe();
+  }
+
+  @HostListener('document:click', ['$event'])
+  onDocumentClick(event: Event): void {
+    const target = event.target as Node | null;
+    if (this.shopSearchBox?.nativeElement && target && !this.shopSearchBox.nativeElement.contains(target)) {
+      this.showQuickSuggestions.set(false);
+    }
+  }
+
+  // --- API Calls ---
+  private fetchProducts(state: FilterState, sort: SortOption = this.sortBy()) {
+    this.isLoading.set(true);
+    this.productService
+      .getProducts({ ...state, sortBy: sort || undefined, onlyActive: true })
+      .subscribe({
+        next: (res) => {
+          const trimmedQuery = state.searchQuery.trim();
+          if (
+            res.data.length === 0 &&
+            trimmedQuery.length >= 3 &&
+            !this.isAiSemanticMode() &&
+            this.lastAutoAiQuery !== trimmedQuery
+          ) {
+            this.lastAutoAiQuery = trimmedQuery;
+            this.runAiSemanticSearch();
+            return;
+          }
+          this.products.set(res.data);
+          this.totalPages.set(res.totalPages);
+          this.totalProducts.set(res.total);
+          this.isLoading.set(false);
+        },
+        error: (err) => {
+          console.error('Failed to load products', err);
+          this.isLoading.set(false);
+        }
+      });
+  }
+
   runAiSemanticSearch() {
-    const q = this.filterState().searchQuery.trim();
+    const q = this.searchInput().trim() || this.filterState().searchQuery.trim();
+    this.showQuickSuggestions.set(false);
     if (!q) {
       this.isAiSemanticMode.set(false);
       this.fetchProducts(this.filterState());
@@ -121,7 +199,14 @@ export class ShopComponent implements OnInit {
 
     this.isAiSemanticMode.set(true);
     this.isLoading.set(true);
-    this.aiService.semanticSearch({ query: q, topK: 12, onlyInStock: false }).subscribe({
+    this.aiService
+      .semanticSearch({
+        query: q,
+        categoryName: this.filterState().categoryName || undefined,
+        topK: 12,
+        onlyInStock: false
+      })
+      .subscribe({
       next: (matches) => {
         const mapped: ProductDto[] = matches.map(m => ({
           id: m.id,
@@ -169,10 +254,45 @@ export class ShopComponent implements OnInit {
 
   // --- Actions ---
   onSearchChange(query: string) {
-    if (this.isAiSemanticMode() && !query.trim()) {
-      this.isAiSemanticMode.set(false);
+    this.searchInput.set(query);
+    if (query.trim().length < 2) {
+      this.quickSuggestions.set([]);
+      this.showQuickSuggestions.set(false);
     }
-    this.filterState.update(s => ({ ...s, searchQuery: query, page: 1 }));
+    this.searchSubject.next(query);
+  }
+
+  onSearchFocus() {
+    if (this.searchInput().trim().length >= 2 && this.quickSuggestions().length > 0) {
+      this.showQuickSuggestions.set(true);
+    }
+  }
+
+  submitSearch() {
+    const q = this.searchInput().trim();
+    this.showQuickSuggestions.set(false);
+    this.isAiSemanticMode.set(false);
+    this.lastAutoAiQuery = '';
+    this.filterState.update(s => ({ ...s, searchQuery: q, page: 1 }));
+  }
+
+  clearSearch() {
+    this.searchInput.set('');
+    this.quickSuggestions.set([]);
+    this.showQuickSuggestions.set(false);
+    this.isAiSemanticMode.set(false);
+    this.lastAutoAiQuery = '';
+    this.filterState.update(s => ({ ...s, searchQuery: '', page: 1 }));
+  }
+
+  selectQuickSuggestion(productId: string) {
+    this.showQuickSuggestions.set(false);
+    this.router.navigate(['/product', productId]);
+  }
+
+  onSortChange(sort: SortOption) {
+    this.isAiSemanticMode.set(false);
+    this.sortBy.set(sort);
   }
 
   selectCategoryByName(catName: string | null) {
@@ -230,7 +350,13 @@ export class ShopComponent implements OnInit {
   }
 
   clearFilters() {
+    this.searchInput.set('');
+    this.sortBy.set('');
+    this.quickSuggestions.set([]);
+    this.showQuickSuggestions.set(false);
+    this.lastAutoAiQuery = '';
     this.isAiSemanticMode.set(false);
+    this.filterState.update(s => ({ ...s, searchQuery: '' }));
     this.selectCategoryByName(null);
   }
 
